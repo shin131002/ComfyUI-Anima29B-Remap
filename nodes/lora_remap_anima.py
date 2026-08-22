@@ -49,6 +49,7 @@ from .anima_common import (
     build_base_to_target,
     build_source_to_inserted_targets,
     get_model_block_count,
+    AnimaBlockMismatchError,
 )
 
 logger = logging.getLogger("AnimaLoRARemap")
@@ -209,9 +210,9 @@ class AnimaLoRARemapTagLoader:
                     lora_sd = comfy.utils.load_torch_file(cached_path, safe_load=True)
                     logger.info(f"'{name}': using cached remap file {os.path.basename(cached_path)}")
                     logger.info(
-                        f"'{name}': NOTE -- this cache reflects whatever extend_to_new_layers/"
+                        f"'{name}': NOTE -- this cache reflects whatever manifest/extend_to_new_layers/"
                         f"extend_strength were set to when it was SAVED, not the current node "
-                        f"settings (extend_to_new_layers={extend_to_new_layers}, "
+                        f"settings (manifest={manifest}, extend_to_new_layers={extend_to_new_layers}, "
                         f"extend_strength={extend_strength}). Delete "
                         f"{os.path.basename(cached_path)} and re-run if you've changed these."
                     )
@@ -282,6 +283,21 @@ class AnimaLoRARemapTagLoader:
             else:
                 lora_sd = comfy.utils.load_torch_file(original_path, safe_load=True)
                 logger.info(f"'{name}': applied as-is (remap not applicable/enabled)")
+
+            # A LoRA that references more blocks than the connected model has
+            # cannot be remapped DOWN -- there's nowhere for its high-index
+            # tensors to go. Rather than silently letting
+            # comfy.sd.load_lora_for_models skip those tensors, stop here.
+            if model_block_count is not None:
+                lora_indices_final = find_block_indices(lora_sd.keys())
+                lora_max_block_final = max(lora_indices_final) if lora_indices_final else None
+                if lora_max_block_final is not None and (lora_max_block_final + 1) > model_block_count:
+                    raise AnimaBlockMismatchError(
+                        f"'{name}' references {lora_max_block_final + 1} blocks but the "
+                        f"connected model only has {model_block_count}. It cannot be remapped "
+                        f"down onto a smaller model, so this run is stopped rather than "
+                        f"silently applying a partial/broken LoRA."
+                    )
 
             w_model_final = w_model * weight_multiplier
             w_clip_final = w_clip * weight_multiplier

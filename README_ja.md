@@ -2,7 +2,7 @@
 
 [English](README.md) | [日本語](README_ja.md)
 
-Anima-2.9B(28層→40層のLLaMA Pro方式レイヤー拡張モデル)向けに、従来Anima(base, 28層)用のLoRA・モデルをレイヤー構造の違いを吸収した上で適用・マージするためのComfyUIカスタムノードパッケージです。
+Anima-2.9B(28層→40層のLLaMA Pro方式レイヤー拡張モデル)向けに、従来Anima(base, 28層)用のLoRA・モデルをレイヤー構造の違いを吸収した上で適用・マージするためのComfyUIカスタムノードパッケージです。Anima専用のランダムLoRAローダー(フォルダ指定、同じ自動リマップ機構を内蔵)も含まれます。
 
 ## これは何のためのツールか
 
@@ -26,7 +26,9 @@ ComfyUI-Anima29B-Remap/
     ├── lora_remap_anima.py                  # LoRAタグローダー(自動リマップ)
     ├── lora_remap_extended_anima.py         # LoRAタグローダー拡張版(実験的、前後ブレンド)
     ├── model_merge_anima.py                 # モデルマージ(自動リマップ)
-    └── model_merge_extended_anima.py        # モデルマージ拡張版(実験的、前後ブレンド)
+    ├── model_merge_extended_anima.py        # モデルマージ拡張版(実験的、前後ブレンド)
+    ├── anima_random_lora_loader.py          # ランダムLoRAローダー、3フォルダ版(自動リマップ)
+    └── anima_filtered_random_lora_loader.py # ランダムLoRAローダー、1フォルダ+キーワードフィルタ版(自動リマップ)
 ```
 
 ## インストール
@@ -50,20 +52,16 @@ git clone https://github.com/shin131002/ComfyUI-Anima29B-Remap.git
 - **Anima Model Merge (Auto Remap)**
 - **Anima LoRA Tag Loader Extended (Experimental)** — 実験的機能。詳細は後述
 - **Anima Model Merge Extended (Experimental)** — 実験的機能。詳細は後述
-
-![ノード1: Anima LoRA Tag Loader (Auto Remap)](./images/01.jpg)
-
-![ノード2: Anima Model Merge (Auto Remap)](./images/02.jpg)
-
-![ノード3: Anima LoRA Tag Loader Extended (Experimental)](./images/03.jpg)
-
-![ノード4: Anima Model Merge Extended (Experimental)](./images/04.jpg)
+- **Anima Random LoRA Loader (28/40 Auto)** — フォルダ指定のランダム選択、3グループ。詳細は後述
+- **Anima Filtered Random LoRA Loader (28/40 Auto)** — フォルダ指定のランダム選択、1フォルダ+キーワードフィルタ。詳細は後述
 
 ---
 
 ## ノード1: Anima LoRA Tag Loader (Auto Remap)
 
 `<lora:名前:重み>`というタグ構文をプロンプト文字列から解析してLoRAを適用する、LoRA Tag Power Loader系ノードと同じ使い勝手のローダーです。接続されたモデルが40層(Anima-2.9B系)で、かつ適用しようとしているLoRAが従来Anima(28層)用と判定された場合に、自動でキー名をリマップしてから適用します。
+
+![ノード1: Anima LoRA Tag Loader (Auto Remap)](./images/01.jpg)
 
 ### 入力
 
@@ -101,19 +99,21 @@ git clone https://github.com/shin131002/ComfyUI-Anima29B-Remap.git
 1. 接続された`model`の総ブロック数を検出(`net.blocks.N`キーの最大値+1、`llm_adapter.blocks`は判定対象から除外)
 2. LoRAファイル自体が何ブロック分のキーを持つかを同様に検出
 3. モデルの方がLoRAより層数が多い場合のみ、以降のリマップ処理に進む
-4. モデルが28層(従来Anima)の場合は、リマップ機構全体(下記のキャッシュ確認も含む)を完全にスキップし、常に元のLoRAをそのまま適用する(誤って`_29Bremap`ファイルを28層モデルに適用してしまう事故を防止するための安全策)
+4. モデルが28層(従来Anima)の場合は、リマップ機構全体(下記のキャッシュ確認も含む)を完全にスキップし、常に元のLoRAをそのまま適用する
+
+> ⚠️ **新規: LoRAの方が接続モデルより多くの層を参照している場合**(例: Anima-2.9B用に作られたLoRAを28層モデルに適用しようとした場合)、層数を減らす方向のリマップは不可能です(高いインデックスのテンソルの行き場がありません)。この場合、一致しないテンソルをComfyUIが黙ってスキップして中途半端な適用結果になるのではなく、**エラーを発生させて処理を停止します**。この判定は、キャッシュ利用・その場でのリマップ・そのまま適用のどの経路を通った場合でも、最終的なLoRAに対して行われます。
 
 ### リマップ結果のキャッシュ保存(`save_remapped`)について
 
 `save_remapped`は、**リマップ変換後のLoRAをファイルとしてディスクに保存するかどうか**を切り替えるトグルです。保存しておくことで、2回目以降の実行ではリマップ処理そのものをスキップし、保存済みファイルをそのまま読み込むだけで済むようになります。
 
-> ⚠️ **注意: `extend_strength`や`extend_to_new_layers`を調整しながら検討している間は、`save_remapped`はOFFのままにしておくことを強くおすすめします。**
+> ⚠️ **注意: `manifest`・`extend_strength`・`extend_to_new_layers`を調整しながら検討している間は、`save_remapped`はOFFのままにしておくことを強くおすすめします。**
 >
-> キャッシュファイル(`_29Bremap`)が一度でも保存されると、**その後は`extend_to_new_layers`や`extend_strength`の値をいくら変更しても、新しい設定は一切反映されません**。既にキャッシュが存在する限り、そのファイルの中身(=保存した瞬間の設定で焼き付けられた結果)がそのまま優先して読み込まれ続けるためです。
+> キャッシュファイル(`_29Bremap`)が一度でも保存されると、**その後は`manifest`・`extend_to_new_layers`・`extend_strength`の値をいくら変更しても、新しい設定は一切反映されません**。既にキャッシュが存在する限り、そのファイルの中身(=保存した瞬間の設定で焼き付けられた結果)がそのまま優先して読み込まれ続けるためです。
 >
 > そのため、おすすめの運用は次の通りです。
 >
-> 1. まず`save_remapped`は**OFF**のまま、`extend_to_new_layers`や`extend_strength`をいろいろ試しながら好みの設定を探す(この間は毎回その場でリマップされるだけで、ファイルには保存されません)
+> 1. まず`save_remapped`は**OFF**のまま、`manifest`・`extend_to_new_layers`・`extend_strength`をいろいろ試しながら好みの設定を探す(この間は毎回その場でリマップされるだけで、ファイルには保存されません)
 > 2. 設定が決まったら、その時だけ`save_remapped`を**ON**にして1回実行し、確定版のキャッシュファイルを書き出す
 > 3. 設定を変えて試し直したくなったら、生成された`_29Bremap`ファイルを一度削除してから、また1に戻る
 
@@ -129,12 +129,15 @@ git clone https://github.com/shin131002/ComfyUI-Anima29B-Remap.git
 
 - `llm_adapter.blocks`(6層、拡張の対象外)は、メインの`net.blocks`(28→40層への拡張対象)とは別構造として扱われ、リマップ対象から除外されます
 - LoRAのキー命名は「ドット区切り(`net.blocks.N.`)」「kohya形式のアンダースコア区切り(`..._blocks_N_...`)」の2パターンに対応しています。それ以外の命名規則の場合は検出されず、リマップなしでそのまま適用されます
+- ノード5・6(ランダムローダー)は`.safetensors`・`.pt`・`.ckpt`を対象にスキャンします
 
 ---
 
 ## ノード2: Anima Model Merge (Auto Remap)
 
 2つのAnimaモデル(MODEL)を、レイヤー構造の違いを自動吸収しながらマージします。
+
+![ノード2: Anima Model Merge (Auto Remap)](./images/02.jpg)
 
 ### 入力
 
@@ -200,6 +203,10 @@ git clone https://github.com/shin131002/ComfyUI-Anima29B-Remap.git
 
 `Anima LoRA Tag Loader Extended (Experimental)`と`Anima Model Merge Extended (Experimental)`は、通常版のノード(ノード1・2)を一切変更せず、**別ファイル・別ノードとして追加した実験的なバリエーション**です。通常版はこれまで通りの動作のまま安心して使い続けられます。
 
+![ノード3: Anima LoRA Tag Loader Extended (Experimental)](./images/03.jpg)
+
+![ノード4: Anima Model Merge Extended (Experimental)](./images/04.jpg)
+
 ### 何が拡張されているか
 
 通常版の`extend_to_new_layers`/`extend_strength`(LoRA)や`extend_ratio`(モデルマージ)は、新規12層への適用時、`expand_manifest.json`の`inserted_to_source`が示す**「直前の旧層」のみ**を情報源としていました。
@@ -215,13 +222,63 @@ Extended版では、これを**「直前(前側)」と「直後(後ろ側)」の
 
 **`blend_ratio = 1.0`のとき、後側の寄与が0になるため、通常版(ノード1・2)と数値まで完全に同じ結果になります**(テスト済み)。`blend_ratio`を下げていくと、徐々に「直後の層」の影響が混ざっていきます。
 
+> **端のケースについて:** ブロック列の両端付近に挿入された層は、前後どちらか片方のneighborしか存在しない場合があります(最初の挿入層には「前側」が無く、最後の挿入層には「後側」が無い)。この場合`blend_ratio`は適用されず、**存在する側の唯一のneighborを常に全強度で使用**します。`blend_ratio`が存在しない側を優先する値になっていても、その層への拡張がゼロになってしまうことはありません。
+
 ### キャッシュファイルについて
 
-LoRA Extended版のキャッシュファイルは、通常版と混同しないよう**別のサフィックス(`_29Bremap_ext`)**で保存されます。通常版のキャッシュ(`_29Bremap`)とは独立しているため、互いに上書きし合うことはありません。ただし、通常版と同様、`extend_to_new_layers`/`blend_ratio`/`extend_strength`を変更しながら検討する間は`save_remapped`をOFFのままにしておくことを推奨します(注意点は通常版と同じです)。
+LoRA Extended版のキャッシュファイルは、通常版と混同しないよう**別のサフィックス(`_29Bremap_ext`)**で保存されます。通常版のキャッシュ(`_29Bremap`)とは独立しているため、互いに上書きし合うことはありません。ただし、通常版と同様、`manifest`・`extend_to_new_layers`・`blend_ratio`・`extend_strength`を変更しながら検討する間は`save_remapped`をOFFのままにしておくことを推奨します(キャッシュは保存した瞬間の設定しか反映しない、という注意点は通常版と同じです)。
+
+通常版・Extended版どちらのLoRAノードも、上記と同じ「層数不一致時は停止する」挙動を共有しています。接続モデルより多い層を参照するLoRAは縮小方向にリマップできないため、部分的に適用してしまうのではなくエラーを出して停止します。
 
 ### 位置づけ
 
 あくまで実験目的の追加ノードです。「新規層への適用方法をもう少し細かく制御したい」と感じた時に使うもので、通常版だけで十分な場合は無理に使う必要はありません。
+
+---
+
+## ノード5・6: Anima Random LoRA Loader / Anima Filtered Random LoRA Loader (28/40 Auto)
+
+[shin131002/RandomLoRALoader](https://github.com/shin131002/RandomLoRALoader)の「Random LoRA Loader」(3フォルダ同時選択)と「Filtered Random LoRA Loader」(1フォルダ+キーワードフィルタ)をAnima専用に移植したノードです。ノード1〜4と同じ自動リマップ機構をそのまま内蔵しており、ランダムに選ばれたLoRAごとに必要であれば自動でリマップしてから適用します。タグを手打ちする必要はありません。
+
+![ノード5: Anima Random LoRA Loader (28/40 Auto)](./images/05.jpg)
+
+![ノード6: Anima Filtered Random LoRA Loader (28/40 Auto)](./images/06.jpg)
+
+**Anima Random LoRA Loader**は最大3フォルダ(例: スタイル/キャラクター/コンセプト)から同時に選択し、フォルダごとに強度範囲・選択数を設定できます。**Anima Filtered Random LoRA Loader**は単一フォルダ+キーワードフィルタ(AND/OR、フレーズ一致、メタデータ検索オプション)構成で、大規模で雑多なLoRAコレクションに向いています。
+
+トリガーワード抽出・プレビュー画像出力・強度のランダム範囲指定(`"0.4-0.8"`等)は、元のRandomLoRALoaderパッケージと同じ仕様です。これらの詳細は元プロジェクトのREADMEを参照してください。
+
+### 元のRandomLoRALoaderとの違い
+
+- **Anima専用です。** SD1.5/SDXL/Flux等の汎用ローダーではありません。それらは[RandomLoRALoader](https://github.com/shin131002/RandomLoRALoader)を使ってください
+- **LoRA Block Weight(LBW)は非対応です。** AnimaのフラットなTransformerブロック構造は、LBWが前提とするSD1.5/SDXL特有のIN/MID/OUTプリセットの考え方をそのまま適用できないため、現時点では対象外としています
+- **`save_remapped`(ディスクへのリマップキャッシュ保存)は非搭載です。** これらのノードは実行のたびに異なるLoRAを選ぶ使い方が前提のため、キャッシュファイルは`manifest`/`extend_to_new_layers`/`blend_ratio`/`extend_strength`のいずれかを変更した瞬間に気づかれずに古くなってしまいますし、フォルダスキャン時にメタデータの無い「もう1つのLoRA候補」として再検出されてしまう問題もあります。そのため毎回その場でメモリ上のみでリマップします。LoRAファイル自体は小さいため、生成処理全体から見ればこの追加コストは無視できる範囲です
+- **フォルダスキャン時に`_29Bremap`・`_29Bremap_ext`ファイルを除外します。** ノード1〜4を`save_remapped`ONで同じLoRAフォルダに対して使っていた場合、それらのキャッシュコピーは余分な候補として拾われず、自動的にスキップされます
+- **リマップ関連設定はフォルダ/グループ単位ではなく共通1セットです。** `auto_remap`・`manifest`・`extend_to_new_layers`・`blend_ratio`・`extend_strength`は、どのフォルダ/グループから選ばれたLoRAであっても同じ設定が一律に適用されます
+- **層数不一致時に停止する挙動はノード1〜4と共通です。** ランダムに選ばれたLoRAが接続モデルより多い層を参照していた場合、部分的な適用にはせず、エラーを出して停止します
+
+### 入力(Random LoRA Loader。Filteredは3フォルダの代わりに1フォルダ+キーワードフィルタになるだけで考え方は同じ)
+
+| 名前 | 型 | 説明 |
+|---|---|---|
+| `model` / `clip` | MODEL / CLIP | ベースのモデル/CLIP |
+| `additional_prompt_positive` / `_negative` | STRING | 追加プロンプト。選択された各LoRAのトリガーワードと結合される |
+| `lora_folder_path_1..3` | STRING | グループごとのフォルダパス |
+| `include_subfolders_1..3` | BOOLEAN | サブフォルダを含めるか |
+| `unique_by_filename_1..3` | BOOLEAN | サブフォルダ間の同名ファイルを除外 |
+| `model_strength_1..3` / `clip_strength_1..3` | STRING | 固定値(`"1.0"`)またはランダム範囲(`"0.4-0.8"`) |
+| `num_loras_1..3` | INT | グループごとの選択数 |
+| `trigger_word_source` | ドロップダウン | `json_combined`/`json_random`/`json_sample_prompt`/`metadata` |
+| `seed` | INT | ランダム選択のシード値 |
+| `auto_remap` | BOOLEAN | 全グループ共通(デフォルトON) |
+| `extend_to_new_layers` | BOOLEAN | 【実験的機能】全グループ共通(デフォルトOFF) |
+| `blend_ratio` | FLOAT | 全グループ共通(デフォルト1.0) |
+| `extend_strength` | FLOAT | 全グループ共通(デフォルト0.5) |
+| `manifest` | ドロップダウン | 全グループ共通 |
+
+### 出力
+
+元のRandomLoRALoaderノードと同じ構成です: `MODEL`、`CLIP`、`positive_text`、`negative_text`、`positive`(CONDITIONING)、`negative`(CONDITIONING)、`preview`(IMAGE)。`positive_text`には選択された各LoRAが`<lora:名前:model強度:clip強度>, トリガーワード`の形式で含まれます(CONDITIONING出力に渡す前にLoRA構文は除去されます)。
 
 ---
 
@@ -235,6 +292,7 @@ Anima-2.9B配布元(Hugging Face、[Gazingstars123/Anima-2.9B](https://huggingfa
 
 - 現時点でテスト済みなのはAnima-2.9B preview-v1構成(28→40層、挿入位置12箇所)のみです
 - LoRAのキー命名規則が想定外のパターンの場合、自動検出に失敗しリマップされません
+- **28層/40層の自動判定は、LoRAのキーが実際に参照している最大ブロック番号に基づいており、ファイルに埋め込まれたラベルを見ているわけではありません。** そのため、Anima-2.9B用に学習されたLoRAでも、前半〜中盤のブロックしか触っていない(例: 構造専用LoRA)場合は、誤って従来Anima(28層)用と判定されリマップされてしまう可能性があります。現時点では手動での上書き手段は用意していません。実運用で問題になるようであれば、「28層固定/40層固定/自動」を選べるオプションの追加を検討します
 - モデルマージは`comfy.model_patcher.ModelPatcher`の`get_key_patches`/`add_patches`(ComfyUI標準のマージ機構と同じ仕組み)を利用しています
 
 ## ライセンスについて

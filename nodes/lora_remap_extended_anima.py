@@ -34,6 +34,7 @@ from .anima_common import (
     build_base_to_target,
     build_insertion_neighbors,
     get_model_block_count,
+    AnimaBlockMismatchError,
 )
 from .lora_remap_anima import (
     resolve_lora_path,
@@ -67,6 +68,12 @@ def build_blended_extension(groups, neighbors, blend_ratio):
     """
     For each inserted target layer, blend its front/back neighbor tensors
     (matched by subkey suffix) using blend_ratio. Returns {new_key: tensor}.
+
+    Near either end of the block sequence, an inserted layer may have only
+    ONE of the two neighbors (see build_insertion_neighbors). In that case
+    there is nothing to blend against, so that sole neighbor is used at full
+    strength -- NOT scaled by blend_ratio, which could otherwise zero out
+    the whole extension for that layer if blend_ratio favored the missing side.
     """
     extended = {}
     for t_idx, (prev_base, next_base) in neighbors.items():
@@ -81,11 +88,14 @@ def build_blended_extension(groups, neighbors, blend_ratio):
                 _, _, v_next = next_entry
                 blended = v_prev * blend_ratio + v_next * (1.0 - blend_ratio)
             elif prev_entry:
+                # Only the front neighbor exists -- no other side to blend
+                # against, so use it at full strength.
                 prefix, sep, v_prev = prev_entry
-                blended = v_prev * blend_ratio
+                blended = v_prev
             elif next_entry:
+                # Only the back neighbor exists -- same reasoning as above.
                 prefix, sep, v_next = next_entry
-                blended = v_next * (1.0 - blend_ratio)
+                blended = v_next
             else:
                 continue
             new_key = f"{prefix}{t_idx}{sep}{suffix}"
@@ -162,9 +172,10 @@ class AnimaLoRARemapExtendedTagLoader:
                     lora_sd = comfy.utils.load_torch_file(cached_path, safe_load=True)
                     logger.info(f"'{name}': using cached extended-remap file {cached_path}")
                     logger.info(
-                        f"'{name}': NOTE -- this cache reflects whatever extend_to_new_layers/"
+                        f"'{name}': NOTE -- this cache reflects whatever manifest/extend_to_new_layers/"
                         f"blend_ratio/extend_strength were set to when it was SAVED, not the "
-                        f"current node settings. Delete the file and re-run if you've changed these."
+                        f"current node settings (including which manifest was selected). Delete the "
+                        f"file and re-run if you've changed any of these."
                     )
                 else:
                     lora_sd = comfy.utils.load_torch_file(original_path, safe_load=True)
@@ -218,6 +229,21 @@ class AnimaLoRARemapExtendedTagLoader:
             else:
                 lora_sd = comfy.utils.load_torch_file(original_path, safe_load=True)
                 logger.info(f"'{name}': applied as-is (remap not applicable/enabled)")
+
+            # A LoRA that references more blocks than the connected model has
+            # cannot be remapped DOWN -- there's nowhere for its high-index
+            # tensors to go. Rather than silently letting
+            # comfy.sd.load_lora_for_models skip those tensors, stop here.
+            if model_block_count is not None:
+                lora_indices_final = find_block_indices(lora_sd.keys())
+                lora_max_block_final = max(lora_indices_final) if lora_indices_final else None
+                if lora_max_block_final is not None and (lora_max_block_final + 1) > model_block_count:
+                    raise AnimaBlockMismatchError(
+                        f"'{name}' references {lora_max_block_final + 1} blocks but the "
+                        f"connected model only has {model_block_count}. It cannot be remapped "
+                        f"down onto a smaller model, so this run is stopped rather than "
+                        f"silently applying a partial/broken LoRA."
+                    )
 
             w_model_final = w_model * weight_multiplier
             w_clip_final = w_clip * weight_multiplier

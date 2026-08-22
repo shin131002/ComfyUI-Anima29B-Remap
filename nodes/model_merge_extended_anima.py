@@ -56,35 +56,59 @@ def build_front_back_extension_patches(groups, neighbors):
     from get_key_patches() are ComfyUI's internal patch format, not raw
     tensors, so they can't be scalar-multiplied directly -- blending has to
     happen via add_patches()'s own strength_patch/strength_model instead).
-    Returns (front_patches, back_patches), each {new_key: patch}.
+
+    Near either end of the block sequence, an inserted layer may have only
+    ONE of the two neighbors (see build_insertion_neighbors). Those layers
+    are split out into solo_front/solo_back instead of front_patches/
+    back_patches, because they must be applied at full strength (there is no
+    "other side" for blend_ratio to weigh against) -- lumping them into the
+    same dicts as the two-sided case would let blend_ratio silently zero
+    them out when it favors the missing side.
+
+    Returns (front_patches, back_patches, solo_front, solo_back), each
+    {new_key: patch}. front_patches/back_patches may share key names (a
+    t_idx with both neighbors contributes to both); solo_front/solo_back
+    never overlap with each other or with front_patches/back_patches.
     """
     front_patches = {}
     back_patches = {}
+    solo_front = {}
+    solo_back = {}
     for t_idx, (prev_base, next_base) in neighbors.items():
-        if prev_base is not None:
-            for suffix, (prefix, sep, patch) in groups.get(prev_base, {}).items():
+        has_prev = prev_base is not None and prev_base in groups
+        has_next = next_base is not None and next_base in groups
+        if has_prev and has_next:
+            for suffix, (prefix, sep, patch) in groups[prev_base].items():
                 front_patches[f"{prefix}{t_idx}{sep}{suffix}"] = patch
-        if next_base is not None:
-            for suffix, (prefix, sep, patch) in groups.get(next_base, {}).items():
+            for suffix, (prefix, sep, patch) in groups[next_base].items():
                 back_patches[f"{prefix}{t_idx}{sep}{suffix}"] = patch
-    return front_patches, back_patches
+        elif has_prev:
+            for suffix, (prefix, sep, patch) in groups[prev_base].items():
+                solo_front[f"{prefix}{t_idx}{sep}{suffix}"] = patch
+        elif has_next:
+            for suffix, (prefix, sep, patch) in groups[next_base].items():
+                solo_back[f"{prefix}{t_idx}{sep}{suffix}"] = patch
+    return front_patches, back_patches, solo_front, solo_back
 
 
 def apply_blended_extension(m, groups, neighbors, blend_ratio, extend_ratio):
     """
-    Apply the front/back-blended extension onto `m` in place, using two
+    Apply the front/back-blended extension onto `m` in place, using
     sequential add_patches() calls so the actual blending math is done by
     ComfyUI itself (never by us touching patch values directly):
 
-        1st call (front): new = (1 - extend_ratio) * current + (extend_ratio * blend_ratio) * front
-        2nd call (back):  new = 1.0 * current + (extend_ratio * (1 - blend_ratio)) * back
+        two-sided layers -- 1st call (front): new = (1 - extend_ratio) * current + (extend_ratio * blend_ratio) * front
+                             2nd call (back):  new = 1.0 * current + (extend_ratio * (1 - blend_ratio)) * back
+        one-sided layers  -- single call: new = (1 - extend_ratio) * current + extend_ratio * (the only side)
+                             (blend_ratio does not apply -- there is nothing to weigh it against)
 
-    If only one side exists for a given key (edge case), the "shrink" by
-    (1 - extend_ratio) is applied on whichever call actually runs first.
-    Returns the total number of tensors touched (front + back).
+    Returns the total number of tensors touched.
     """
-    front_patches, back_patches = build_front_back_extension_patches(groups, neighbors)
+    front_patches, back_patches, solo_front, solo_back = build_front_back_extension_patches(groups, neighbors)
 
+    # front_patches/back_patches share key names for two-sided layers, so the
+    # (1 - extend_ratio) shrink of the model's current value must only be
+    # applied on the first of the two calls that actually touches those keys.
     shrink_applied = False
     if front_patches:
         m.add_patches(front_patches, extend_ratio * blend_ratio, 1.0 - extend_ratio)
@@ -93,7 +117,15 @@ def apply_blended_extension(m, groups, neighbors, blend_ratio, extend_ratio):
         shrink = 1.0 if shrink_applied else (1.0 - extend_ratio)
         m.add_patches(back_patches, extend_ratio * (1.0 - blend_ratio), shrink)
 
-    return len(front_patches) + len(back_patches)
+    # solo_front/solo_back are disjoint from front_patches/back_patches and
+    # from each other, so each gets its own independent, single, full-strength
+    # touch (relative to extend_ratio) with its own (1 - extend_ratio) shrink.
+    if solo_front:
+        m.add_patches(solo_front, extend_ratio, 1.0 - extend_ratio)
+    if solo_back:
+        m.add_patches(solo_back, extend_ratio, 1.0 - extend_ratio)
+
+    return len(front_patches) + len(back_patches) + len(solo_front) + len(solo_back)
 
 
 class AnimaModelMergeExtended:

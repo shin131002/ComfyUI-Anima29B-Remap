@@ -2,7 +2,7 @@
 
 [English](README.md) | [日本語](README_ja.md)
 
-A ComfyUI custom node package for applying LoRAs and merging models made for the original Anima (base, 28 blocks) onto Anima-2.9B (a 28-to-40-block LLaMA Pro-style layer-expansion model), while automatically accounting for the difference in block/layer structure.
+A ComfyUI custom node package for applying LoRAs and merging models made for the original Anima (base, 28 blocks) onto Anima-2.9B (a 28-to-40-block LLaMA Pro-style layer-expansion model), while automatically accounting for the difference in block/layer structure. Also includes Anima-specific random LoRA loaders (folder-based, with the same auto-remap logic built in).
 
 ## What this is for
 
@@ -26,7 +26,9 @@ ComfyUI-Anima29B-Remap/
     ├── lora_remap_anima.py                  # LoRA tag loader (auto remap)
     ├── lora_remap_extended_anima.py         # LoRA tag loader, extended (experimental, front/back blend)
     ├── model_merge_anima.py                 # Model merge (auto remap)
-    └── model_merge_extended_anima.py        # Model merge, extended (experimental, front/back blend)
+    ├── model_merge_extended_anima.py        # Model merge, extended (experimental, front/back blend)
+    ├── anima_random_lora_loader.py          # Random LoRA loader, 3 folders (auto remap)
+    └── anima_filtered_random_lora_loader.py # Random LoRA loader, 1 folder + keyword filter (auto remap)
 ```
 
 ## Installation
@@ -50,20 +52,16 @@ After restarting, search for "Anima" in the node search (double-click the canvas
 - **Anima Model Merge (Auto Remap)**
 - **Anima LoRA Tag Loader Extended (Experimental)** — experimental, see below
 - **Anima Model Merge Extended (Experimental)** — experimental, see below
-
-![Node 1: Anima LoRA Tag Loader (Auto Remap)](./images/01.jpg)
-
-![Node 2: Anima Model Merge (Auto Remap)](./images/02.jpg)
-
-![Node 3: Anima LoRA Tag Loader Extended (Experimental)](./images/03.jpg)
-
-![Node 4: Anima Model Merge Extended (Experimental)](./images/04.jpg)
+- **Anima Random LoRA Loader (28/40 Auto)** — folder-based random selection, 3 groups, see below
+- **Anima Filtered Random LoRA Loader (28/40 Auto)** — folder-based random selection, 1 folder + keyword filter, see below
 
 ---
 
 ## Node 1: Anima LoRA Tag Loader (Auto Remap)
 
 A LoRA loader with the same `<lora:name:weight>` tag syntax used by LoRA Tag Power Loader-style nodes, parsed out of a prompt string. When the connected model has 40 blocks (an Anima-2.9B-family model) and the LoRA being applied is determined to have been made for the original Anima (28 blocks), it automatically remaps the LoRA's keys before applying it.
+
+![Node 1: Anima LoRA Tag Loader (Auto Remap)](./images/01.jpg)
 
 ### Inputs
 
@@ -101,19 +99,21 @@ You can also specify the CLIP weight separately with `<lora:name:model_weight:cl
 1. Detect the total block count of the connected `model` (max index + 1 found among `net.blocks.N` keys; `llm_adapter.blocks` keys are excluded from this detection)
 2. Detect how many blocks the LoRA file itself has keys for, the same way
 3. Only proceed to remapping if the model has more blocks than the LoRA was made for
-4. If the model has 28 blocks (original Anima), the entire remap mechanism (including the cache check described below) is skipped completely, and the original LoRA is always applied as-is — a safeguard against accidentally applying a `_29Bremap` file to a 28-block model
+4. If the model has 28 blocks (original Anima), the entire remap mechanism (including the cache check described below) is skipped completely, and the original LoRA is always applied as-is
+
+> ⚠️ **New: if the LoRA turns out to reference *more* blocks than the connected model has** (e.g. a LoRA made for Anima-2.9B applied to a 28-block model), remapping it down isn't possible — there's nowhere for its high-index tensors to go. Rather than silently letting ComfyUI skip those unmatched tensors and produce a partial/broken application, the node **raises an error and stops the run**. This is checked regardless of which code path above produced the final LoRA (cache hit, freshly remapped, or as-is).
 
 ### About the remap cache (`save_remapped`)
 
 `save_remapped` is a toggle that controls **whether the remapped LoRA gets saved to disk as a file**. Saving it lets subsequent runs skip the remapping step entirely and just load the saved file directly.
 
-> ⚠️ **Caution: while you're still tuning `extend_strength` or `extend_to_new_layers`, we strongly recommend keeping `save_remapped` OFF.**
+> ⚠️ **Caution: while you're still tuning `manifest`, `extend_strength`, or `extend_to_new_layers`, we strongly recommend keeping `save_remapped` OFF.**
 >
-> Once a cache file (`_29Bremap`) has been saved even once, **any later changes to `extend_to_new_layers` or `extend_strength` will have no effect at all**. As long as the cache file exists, its contents — baked in at whatever settings were active the moment it was saved — will keep being loaded and take priority over your current node settings.
+> Once a cache file (`_29Bremap`) has been saved even once, **any later changes to `manifest`, `extend_to_new_layers`, or `extend_strength` will have no effect at all**. As long as the cache file exists, its contents — baked in at whatever settings were active the moment it was saved — will keep being loaded and take priority over your current node settings.
 >
 > The recommended workflow is:
 >
-> 1. Keep `save_remapped` **OFF** while you experiment with `extend_to_new_layers` / `extend_strength` to find settings you like (during this phase, the LoRA is remapped fresh on every run and nothing is written to disk)
+> 1. Keep `save_remapped` **OFF** while you experiment with `manifest` / `extend_to_new_layers` / `extend_strength` to find settings you like (during this phase, the LoRA is remapped fresh on every run and nothing is written to disk)
 > 2. Once you've settled on values, turn `save_remapped` **ON** for a single run to write out the final cache file
 > 3. If you want to try different settings again later, delete the generated `_29Bremap` file first, then go back to step 1
 
@@ -129,12 +129,15 @@ In short, leaving `save_remapped` ON means the `_29Bremap` file generated on the
 
 - `llm_adapter.blocks` (6 blocks, not part of the expansion) is treated as a completely separate structure from the main `net.blocks` (the 28-to-40 expansion target) and is always excluded from remapping
 - LoRA key naming is supported in two forms: dot-separated (`net.blocks.N.`) and kohya-style underscore-separated (`..._blocks_N_...`). Any other naming convention won't be detected, and the LoRA will be applied unmodified without remapping
+- Nodes 5 & 6 (the random loaders) scan for `.safetensors`, `.pt`, and `.ckpt` files
 
 ---
 
 ## Node 2: Anima Model Merge (Auto Remap)
 
 Merges two Anima models (MODEL), automatically reconciling any difference in block/layer structure between them.
+
+![Node 2: Anima Model Merge (Auto Remap)](./images/02.jpg)
 
 ### Inputs
 
@@ -200,6 +203,10 @@ This node has no built-in save functionality. To save the merge result, connect 
 
 `Anima LoRA Tag Loader Extended (Experimental)` and `Anima Model Merge Extended (Experimental)` are **separate files and separate nodes**, added without changing the regular nodes (1 & 2) at all. The regular nodes keep working exactly as before.
 
+![Node 3: Anima LoRA Tag Loader Extended (Experimental)](./images/03.jpg)
+
+![Node 4: Anima Model Merge Extended (Experimental)](./images/04.jpg)
+
 ### What's extended
 
 The regular nodes' `extend_to_new_layers` / `extend_strength` (LoRA) and `extend_ratio` (model merge) only used the single "preceding old layer" recorded in `expand_manifest.json`'s `inserted_to_source` when projecting onto the 12 newly-inserted layers.
@@ -215,13 +222,63 @@ value applied to the new layer = front (preceding) layer's value * blend_ratio +
 
 **At `blend_ratio = 1.0`, the back layer's contribution is zero, so the result is numerically identical to the regular nodes (1 & 2)** (verified). Lowering `blend_ratio` progressively mixes in the following layer's influence.
 
+> **Edge case:** insertion positions near either end of the block sequence may only have ONE of the two neighbors (there's no "front" for the very first inserted block, no "back" for the very last). For those layers, `blend_ratio` doesn't apply — the sole available neighbor is always used at full strength, rather than being scaled down by `blend_ratio` (which could otherwise zero out that layer's extension entirely if `blend_ratio` favored the missing side).
+
 ### About the cache file
 
-The LoRA Extended node's cache file uses a **different suffix (`_29Bremap_ext`)** from the regular node's, so they never collide or overwrite each other. As with the regular node, we recommend keeping `save_remapped` OFF while you're still experimenting with `extend_to_new_layers` / `blend_ratio` / `extend_strength` (the same caveat applies here).
+The LoRA Extended node's cache file uses a **different suffix (`_29Bremap_ext`)** from the regular node's, so they never collide or overwrite each other. As with the regular node, we recommend keeping `save_remapped` OFF while you're still experimenting with `manifest` / `extend_to_new_layers` / `blend_ratio` / `extend_strength` (the same caveat applies here — a cached file reflects only what was selected the moment it was saved).
+
+Both Extended and regular LoRA nodes also share the same stop-on-mismatch behavior described above: a LoRA that references more blocks than the connected model has cannot be remapped down, so the node raises an error and stops rather than silently applying it partially.
 
 ### When to use these
 
 These are purely for experimentation. Reach for them if you want finer control over how the effect is projected onto the new layers — if the regular nodes already give you what you want, there's no need to switch.
+
+---
+
+## Nodes 5 & 6: Anima Random LoRA Loader / Anima Filtered Random LoRA Loader (28/40 Auto)
+
+Anima-only ports of [shin131002/RandomLoRALoader](https://github.com/shin131002/RandomLoRALoader)'s "Random LoRA Loader" (3-folder simultaneous selection) and "Filtered Random LoRA Loader" (1 folder + keyword filter), with the same auto-remap logic as Nodes 1–4 built directly in. Every randomly-selected LoRA is checked and, if needed, remapped before being applied — no manual tagging required.
+
+![Node 5: Anima Random LoRA Loader (28/40 Auto)](./images/05.jpg)
+
+![Node 6: Anima Filtered Random LoRA Loader (28/40 Auto)](./images/06.jpg)
+
+**Anima Random LoRA Loader** selects LoRAs from up to 3 folders at once (e.g. style / character / concept), each with its own strength range and count. **Anima Filtered Random LoRA Loader** selects from a single folder with keyword filtering (AND/OR, phrase matching, optional metadata search) — better suited to a large, mixed LoRA collection.
+
+Both share the same trigger-word extraction, preview-image output, and strength-range parsing (`"0.4-0.8"` etc.) as the original RandomLoRALoader package. See that project's README for details on those shared features.
+
+### What's different from the original RandomLoRALoader
+
+- **Anima only.** These are not general SD1.5/SDXL/Flux loaders — see [RandomLoRALoader](https://github.com/shin131002/RandomLoRALoader) for those.
+- **No LoRA Block Weight (LBW) support.** Anima's flat transformer-block layout doesn't map onto the SD1.5/SDXL IN/MID/OUT preset convention that LBW relies on, so this is out of scope for now.
+- **No `save_remapped` / on-disk remap caching.** These nodes are built around picking a different LoRA per run — a cached `_29Bremap` file would go stale silently the moment `manifest`/`extend_to_new_layers`/`blend_ratio`/`extend_strength` changed, and would also get re-discovered by the folder scan as a second, metadata-less "duplicate" LoRA candidate. Every run remaps in-memory instead; LoRA files are small, so the extra cost is negligible next to generation time.
+- **Folder scans exclude `_29Bremap` / `_29Bremap_ext` files.** If you've used Nodes 1–4 with `save_remapped` ON in the same LoRA folders, those cached copies are automatically skipped rather than being treated as extra candidates.
+- **Remap settings are ONE shared set**, not per-folder/per-group — `auto_remap`, `manifest`, `extend_to_new_layers`, `blend_ratio`, `extend_strength` apply uniformly to every LoRA these nodes pick, regardless of which folder/group it came from.
+- **Same stop-on-mismatch behavior as Nodes 1–4**: if a randomly-selected LoRA references more blocks than the connected model has, the node raises an error and stops rather than silently applying a partial LoRA.
+
+### Inputs (Random LoRA Loader — Filtered is the same idea with 1 folder + keyword filter instead of 3 folders)
+
+| Name | Type | Description |
+|---|---|---|
+| `model` / `clip` | MODEL / CLIP | Base model/CLIP |
+| `additional_prompt_positive` / `_negative` | STRING | Extra prompt text, combined with each selected LoRA's trigger words |
+| `lora_folder_path_1..3` | STRING | Folder path per group |
+| `include_subfolders_1..3` | BOOLEAN | Recurse into subfolders |
+| `unique_by_filename_1..3` | BOOLEAN | Exclude duplicate filenames across subfolders |
+| `model_strength_1..3` / `clip_strength_1..3` | STRING | Fixed (`"1.0"`) or random range (`"0.4-0.8"`) |
+| `num_loras_1..3` | INT | How many LoRAs to pick per group |
+| `trigger_word_source` | dropdown | `json_combined` / `json_random` / `json_sample_prompt` / `metadata` |
+| `seed` | INT | Random selection seed |
+| `auto_remap` | BOOLEAN | Shared across all groups (default: ON) |
+| `extend_to_new_layers` | BOOLEAN | **Experimental**, shared across all groups (default: OFF) |
+| `blend_ratio` | FLOAT | Shared across all groups (default: 1.0) |
+| `extend_strength` | FLOAT | Shared across all groups (default: 0.5) |
+| `manifest` | dropdown | Shared across all groups |
+
+### Outputs
+
+Same shape as the original RandomLoRALoader nodes: `MODEL`, `CLIP`, `positive_text`, `negative_text`, `positive` (CONDITIONING), `negative` (CONDITIONING), `preview` (IMAGE). `positive_text` includes each selected LoRA as `<lora:name:model_strength:clip_strength>, trigger words` (LoRA syntax is stripped before it reaches the CONDITIONING outputs).
 
 ---
 
@@ -235,6 +292,7 @@ If Anima-2.9B is updated to a new version (e.g. v1.1) in the future with a diffe
 
 - Only tested against the Anima-2.9B preview-v1 layout so far (28→40 blocks, 12 insertion points)
 - If a LoRA's key naming doesn't match an expected pattern, auto-detection fails and it won't be remapped
+- **28-vs-40 detection is based on the highest block index a LoRA's own keys actually reference, not a label baked into the file.** A LoRA trained for Anima-2.9B that happens to only touch early/mid blocks (e.g. a structure-only LoRA) could be misidentified as an old-Anima (28-block) LoRA and get remapped when it shouldn't be. This is a known edge case with no override option yet; if it turns out to matter in practice, a manual "force 28 / force 40 / auto" override could be added later
 - Model merging uses `comfy.model_patcher.ModelPatcher`'s `get_key_patches` / `add_patches` — the same mechanism ComfyUI's own built-in merge nodes use
 
 ## About licensing

@@ -17,6 +17,19 @@ import re
 
 logger = logging.getLogger("AnimaCommon")
 
+
+class AnimaBlockMismatchError(RuntimeError):
+    """
+    Raised when a LoRA references more transformer blocks than the connected
+    MODEL has. Remapping only ever goes one direction (an old, smaller-block
+    LoRA onto a larger/expanded model) -- there's no sensible way to remap a
+    LoRA DOWN onto a model with fewer blocks than it was trained for, since
+    the blocks it needs simply don't exist on that model. Rather than
+    silently applying a partial LoRA (comfy.sd.load_lora_for_models would
+    just skip the unmatched high-index keys), callers should let this
+    exception propagate so the run stops and the mismatch is obvious.
+    """
+
 # ---------------------------------------------------------------------------
 # Block-key pattern handling
 # ---------------------------------------------------------------------------
