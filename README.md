@@ -2,11 +2,25 @@
 
 [English](README.md) | [日本語](README_ja.md)
 
-> ⚠️ **This repository is no longer updated.** Development has moved to **[ComfyUI-Anima-Remap](https://github.com/shin131002/ComfyUI-Anima-Remap)**, which covers the same Anima/Anima-2.9B functionality below plus Anima-3.8B (52 blocks) support, with the same node IDs so existing workflows keep loading (just change which manifest file is selected). All future fixes and features will go into the new repository, so please migrate there. This one will remain available as-is but will not receive further fixes or features.
+> [!CAUTION]
+> **This repository is no longer updated, and it contains known bugs that are already fixed in [ComfyUI-Anima-Remap](https://github.com/shin131002/ComfyUI-Anima-Remap).**
 >
-> If you only use the original Anima / Anima-2.9B, there's no urgency to migrate — everything below still works exactly as documented. The new repository is only necessary if you want to use Anima-3.8B (52 blocks). Before you do, we recommend checking the new repo's README ("Text encoder compatibility caveat") first.
+> Development has moved to **[ComfyUI-Anima-Remap](https://github.com/shin131002/ComfyUI-Anima-Remap)**, which covers the same Anima/Anima-2.9B functionality below plus Anima-3.8B (52 blocks) support, with the same node IDs so existing workflows keep loading (just change which manifest file is selected). All future fixes and features go into the new repository, so please migrate there. This one remains available as-is but will not receive further fixes.
+
+> [!WARNING]
+> **Bugs present in this repository, fixed only in the new one:**
 >
-> ⚠️ **Do not install both this repository and the new `ComfyUI-Anima-Remap` at the same time.** They register the same node IDs, so having both installed will cause a node-registration conflict. There's also no need to have both installed.
+> - **LoRA tags with an extension or a subfolder path fail to resolve.** `<lora:mylora:0.8>` works, but `<lora:mylora.safetensors:0.8>` for a LoRA inside a subfolder, or a name copied from ComfyUI's own LoRA dropdown (which uses `\` on Windows), silently fails with a "LoRA not found" warning even though the file is there.
+> - **The random LoRA loaders skip symlinked subfolders.** LoRAs that only exist behind a symbolic link never appear as candidates, even though ComfyUI's native LoRA dropdown shows them fine.
+> - **`save_remapped` caches ignore later setting changes.** Once a cache file is written, changing `manifest` / `extend_to_new_layers` / `extend_strength` has no effect for that LoRA — the stale cache keeps being loaded, with no warning. In the new repository the cache filename includes a hash of these settings, so changing them produces a fresh remap.
+>
+> None of these will be fixed here. If any of them affects you, migrate to [ComfyUI-Anima-Remap](https://github.com/shin131002/ComfyUI-Anima-Remap).
+
+> [!NOTE]
+> If you only use the original Anima / Anima-2.9B and none of the bugs above affect you, there's no urgency to migrate — everything below still works as documented. Before moving, we recommend checking the new repo's README ("Text encoder compatibility caveat") first.
+
+> [!IMPORTANT]
+> **Do not install both this repository and the new `ComfyUI-Anima-Remap` at the same time.** They register the same node IDs, so having both installed will cause a node-registration conflict. There's also no need to have both installed.
 
 A ComfyUI custom node package for applying LoRAs and merging models made for the original Anima (base, 28 blocks) onto Anima-2.9B (a 28-to-40-block LLaMA Pro-style layer-expansion model), while automatically accounting for the difference in block/layer structure. Also includes Anima-specific random LoRA loaders (folder-based, with the same auto-remap logic built in).
 
